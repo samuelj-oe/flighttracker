@@ -17,10 +17,53 @@ result_detail_labels = {}
 result_debug_label = None
 loading_status_label = None
 
+nicegui.ui.add_css("""
+.live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+    animation: live-dot-pulse 1.5s infinite;
+}
+
+@keyframes live-dot-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+    70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+}
+.q-notification {
+    cursor: pointer;
+}
+""")
+
 def api_request(endpoint):
     response = requests.get(f"{URL}/{endpoint}", headers={"X-API-Key": f"{API_KEY}"})
     response.raise_for_status()
     return response.json()
+
+def show_alert(message, type="warning", timeout=5):
+    nicegui.ui.notification(
+        message,
+        type=type,
+        timeout=timeout,
+        close_button=True,
+    )
+    nicegui.ui.run_javascript("""
+setTimeout(() => {
+    const notifications = document.querySelectorAll('.q-notification');
+    const notification = notifications[notifications.length - 1];
+    if (!notification) return;
+    notification.addEventListener('click', () => {
+        const closeButton = notification.querySelector('.q-notification__actions button');
+        if (closeButton) {
+            closeButton.click();
+        } else {
+            notification.remove();
+        }
+    });
+}, 50);
+""")
 
 def show_http_error(error):
     if error.response is not None and error.response.status_code == 429:
@@ -29,14 +72,14 @@ def show_http_error(error):
             alert_timeout = max(1, int(retry_after))
         except ValueError:
             alert_timeout = 30
-        nicegui.ui.notification(
+        show_alert(
             f"Try again later in {retry_after} seconds",
             type="warning",
             timeout=alert_timeout,
         )
     else:
         status = error.response.status_code if error.response is not None else "unknown"
-        nicegui.ui.notification(
+        show_alert(
             f"Request failed with status code {status}.",
             type="negative",
             timeout=5,
@@ -59,7 +102,13 @@ def render_aircraft(callsign, aircraft):
 
         with result_card:
             with nicegui.ui.row().classes("items-center justify-between w-full"):
-                result_title = nicegui.ui.label().classes("text-h6 text-bold")
+                with nicegui.ui.row().classes("items-center"):
+                    result_title = nicegui.ui.label().classes("text-h6 text-bold")
+                    with nicegui.ui.row().classes("items-center gap-1 q-ml-sm"):
+                        nicegui.ui.element("span").classes("live-dot")
+                        nicegui.ui.label("LIVE").classes(
+                            "text-caption text-green-5 text-bold"
+                        )
                 result_hex = nicegui.ui.label().classes("text-caption text-grey")
 
             detail_names = (
@@ -91,7 +140,7 @@ def render_aircraft(callsign, aircraft):
                 ).style("overflow-wrap: anywhere")
 
     result_title.set_text(f"Flight Info - {callsign}")
-    result_hex.set_text(str(aircraft.get("hex") or "Unknown ICAO24"))
+    result_hex.set_text(str(aircraft.get("hex").upper() or "Unknown ICAO24"))
     result_detail_labels["Aircraft Type"].set_text(str(aircraft.get("type") or "Unknown"))
     result_detail_labels["Registration"].set_text(str(aircraft.get("registration") or "Unknown"))
     result_detail_labels["Squawk"].set_text(str(aircraft.get("squawk") or "Unknown"))
@@ -118,9 +167,8 @@ async def submit_req(input):
         for plane in positions.get("aircraft", []):
             scanned_callsign = (plane.get("callsign") or "").strip().upper()
             loading_status_label.set_text(
-                f"Scanning: {scanned_callsign or '(no callsign)'}"
+                f"Loading data...\n{scanned_callsign or '(no callsign)'}"
             )
-            await asyncio.sleep(0.002)
             if scanned_callsign == callsign:
                 aircraft = plane
                 break
@@ -128,10 +176,11 @@ async def submit_req(input):
         if aircraft is None:
             aircraft_update_timer.deactivate()
             tracked_hex = None
-            result_container.clear()
-            reset_result_elements()
-            with result_container:
-                nicegui.ui.label(f'Kein Flugzeug mit Callsign {callsign} gefunden.')
+            show_alert(
+                f"No aircraft found with callsign {callsign}.",
+                type="warning",
+                timeout=5,
+            )
         else:
             hex_value = aircraft.get("hex")
             if not hex_value:
