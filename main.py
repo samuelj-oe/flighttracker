@@ -47,18 +47,24 @@ async def submit_req(input):
                     "font-size: 12px; color: gray;"
                 )
     except requests.HTTPError as error:
-        result_container.clear()
-        with result_container:
-            if error.response is not None and error.response.status_code == 429:
-                retry_after = error.response.headers.get("Retry-After", "30")
-                nicegui.ui.label(
-                    f"Try again later in {retry_after} seconds"
-                ).style("margin-top: 20px;")
-            else:
-                status = error.response.status_code if error.response is not None else "unknown"
-                nicegui.ui.label(f"Request failed with status code {status}.").style(
-                    "margin-top: 20px;"
-                )
+        if error.response is not None and error.response.status_code == 429:
+            retry_after = error.response.headers.get("Retry-After", "30")
+            try:
+                alert_timeout = max(1, int(retry_after))
+            except ValueError:
+                alert_timeout = 30
+            nicegui.ui.notification(
+                f"Try again later in {retry_after} seconds",
+                type="warning",
+                timeout=alert_timeout,
+            )
+        else:
+            status = error.response.status_code if error.response is not None else "unknown"
+            nicegui.ui.notification(
+                f"Request failed with status code {status}.",
+                type="negative",
+                timeout=5,
+            )
     finally:
         loading_dialog.close()
         submit_button.enable()
