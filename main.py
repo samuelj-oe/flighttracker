@@ -199,7 +199,7 @@ async def submit_req(input):
         submit_button.enable()
 
 nicegui.ui.label("OE! flight lookup").style("font-size: 30px; font-weight: bold; margin-bottom: 20px;")
-id_input = nicegui.ui.input(label="Enter FlightID", placeholder="e.g. OE1234")
+id_input = nicegui.ui.input(label="Enter Callsign", placeholder="e.g. DLH1234")
 submit_button = nicegui.ui.button("Get Flight Info")
 result_container = nicegui.ui.column().classes("w-full")
 
