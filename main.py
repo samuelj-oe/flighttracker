@@ -3,6 +3,9 @@ import os
 import requests
 import nicegui
 import asyncio
+import threading
+import time
+import positions_cache_store
 
 load_dotenv()
 API_KEY = str(os.getenv("API_KEY"))
@@ -16,8 +19,6 @@ result_hex = None
 result_detail_labels = {}
 result_debug_label = None
 loading_status_label = None
-positions_cache = None
-positions_cache_lock = asyncio.Lock()
 
 nicegui.ui.add_css("""
 .live-dot {
@@ -40,7 +41,11 @@ nicegui.ui.add_css("""
 """)
 
 def api_request(endpoint):
-    response = requests.get(f"{URL}/{endpoint}", headers={"X-API-Key": f"{API_KEY}"})
+    response = requests.get(
+        f"{URL}/{endpoint}",
+        headers={"X-API-Key": f"{API_KEY}"},
+        timeout=(5, 10),
+    )
     response.raise_for_status()
     return response.json()
 
@@ -153,13 +158,6 @@ def render_aircraft(callsign, aircraft):
     result_detail_labels["Longitude"].set_text(str(aircraft.get("lon")))
     result_debug_label.set_text(str(aircraft))
 
-async def refresh_positions_cache(force=False):
-    global positions_cache
-    async with positions_cache_lock:
-        if positions_cache is not None and not force:
-            return
-        positions_cache = await nicegui.run.io_bound(api_request, "positions")
-
 async def submit_req(input):
     global tracked_hex, tracked_callsign
     callsign = input.strip().upper()
@@ -171,25 +169,38 @@ async def submit_req(input):
     loading_status_label.set_text("Loading data...")
 
     try:
-        await refresh_positions_cache()
         aircraft = None
-        for plane in positions_cache.get("aircraft", []):
-            scanned_callsign = (plane.get("callsign") or "").strip().upper()
-            loading_status_label.set_text(
-                f"Loading data..."
-            )
-            if scanned_callsign == callsign:
-                aircraft = plane
-                break
+        with positions_cache_store.lock:
+            cached_positions = positions_cache_store.positions
+        print(
+            f"Search {callsign}: cache_is_set={cached_positions is not None}",
+            flush=True,
+        )
+        if cached_positions is not None:
+            for plane in cached_positions.get("aircraft", []):
+                scanned_callsign = (plane.get("callsign") or "").strip().upper()
+                loading_status_label.set_text("Loading data...")
+                if scanned_callsign == callsign:
+                    aircraft = plane
+                    break
+        else:
+            loading_status_label.set_text("Waiting for background position data...")
 
         if aircraft is None:
             aircraft_update_timer.deactivate()
             tracked_hex = None
-            show_alert(
-                f"No aircraft found with callsign {callsign}.",
-                type="warning",
-                timeout=5,
-            )
+            if cached_positions is None:
+                show_alert(
+                    "Position data is still loading in the background.",
+                    type="info",
+                    timeout=5,
+                )
+            else:
+                show_alert(
+                    f"No aircraft found with callsign {callsign}.",
+                    type="warning",
+                    timeout=5,
+                )
         else:
             hex_value = aircraft.get("hex")
             if not hex_value:
@@ -239,18 +250,34 @@ aircraft_update_timer = nicegui.ui.timer(
     immediate=False,
 )
 
-async def update_positions_cache():
-    try:
-        await refresh_positions_cache(force=True)
-    except requests.HTTPError as error:
-        show_http_error(error)
-
-positions_cache_timer = nicegui.ui.timer(
-    35,
-    update_positions_cache,
-    active=True,
-    immediate=True,
-)
+def positions_cache_loop():
+    print("Starting background /positions cache updater.")
+    while True:
+        retry_delay = 30
+        try:
+            print("Requesting background /positions cache...", flush=True)
+            refreshed_positions = api_request("positions")
+            with positions_cache_store.lock:
+                positions_cache_store.positions = refreshed_positions
+                positions_cache_store.updated_at = time.time()
+            aircraft_count = len(refreshed_positions.get("aircraft", []))
+            print(f"Background /positions cache refreshed ({aircraft_count} aircraft).")
+        except requests.HTTPError as error:
+            response = error.response
+            status = response.status_code if response is not None else "unknown"
+            retry_after = response.headers.get("Retry-After") if response is not None else None
+            if retry_after:
+                try:
+                    retry_delay = max(1, int(retry_after))
+                except ValueError:
+                    retry_delay = 30
+            print(
+                f"Background /positions request failed with status code {status}; "
+                f"retrying in {retry_delay} seconds."
+            )
+        except Exception as error:
+            print(f"Background /positions request failed: {error}")
+        time.sleep(retry_delay)
 
 async def handle_submit():
     if not submit_button.enabled:
@@ -261,4 +288,18 @@ async def handle_submit():
 submit_button.on("click", handle_submit)
 id_input.on("keydown.enter", handle_submit)
 
-nicegui.ui.run(port=80, title='OE! flight lookup', favicon=os.path.join(ROOT, "favicon.ico"), dark=True)
+if not nicegui.core.is_script_mode_re_execution():
+    positions_cache_thread = threading.Thread(
+        target=positions_cache_loop,
+        name="positions-cache",
+        daemon=True,
+    )
+    positions_cache_thread.start()
+
+nicegui.ui.run(
+    port=80,
+    title='OE! flight lookup',
+    favicon=os.path.join(ROOT, "favicon.ico"),
+    dark=True,
+    reload=False,
+)
