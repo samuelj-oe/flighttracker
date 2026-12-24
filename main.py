@@ -169,6 +169,7 @@ async def submit_req(input):
             loading_status_label.set_text(
                 f"Loading data...\n{scanned_callsign or '(no callsign)'}"
             )
+            await asyncio.sleep(0.005)
             if scanned_callsign == callsign:
                 aircraft = plane
                 break
