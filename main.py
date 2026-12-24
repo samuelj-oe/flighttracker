@@ -16,6 +16,8 @@ result_hex = None
 result_detail_labels = {}
 result_debug_label = None
 loading_status_label = None
+positions_cache = None
+positions_cache_lock = asyncio.Lock()
 
 nicegui.ui.add_css("""
 .live-dot {
@@ -151,6 +153,13 @@ def render_aircraft(callsign, aircraft):
     result_detail_labels["Longitude"].set_text(str(aircraft.get("lon")))
     result_debug_label.set_text(str(aircraft))
 
+async def refresh_positions_cache(force=False):
+    global positions_cache
+    async with positions_cache_lock:
+        if positions_cache is not None and not force:
+            return
+        positions_cache = await nicegui.run.io_bound(api_request, "positions")
+
 async def submit_req(input):
     global tracked_hex, tracked_callsign
     callsign = input.strip().upper()
@@ -162,14 +171,13 @@ async def submit_req(input):
     loading_status_label.set_text("Loading data...")
 
     try:
-        positions = await nicegui.run.io_bound(api_request, "positions")
+        await refresh_positions_cache()
         aircraft = None
-        for plane in positions.get("aircraft", []):
+        for plane in positions_cache.get("aircraft", []):
             scanned_callsign = (plane.get("callsign") or "").strip().upper()
             loading_status_label.set_text(
-                f"Loading data...\n{scanned_callsign or '(no callsign)'}"
+                f"Loading data..."
             )
-            await asyncio.sleep(0.005)
             if scanned_callsign == callsign:
                 aircraft = plane
                 break
@@ -229,6 +237,19 @@ aircraft_update_timer = nicegui.ui.timer(
     update_aircraft_position,
     active=True,
     immediate=False,
+)
+
+async def update_positions_cache():
+    try:
+        await refresh_positions_cache(force=True)
+    except requests.HTTPError as error:
+        show_http_error(error)
+
+positions_cache_timer = nicegui.ui.timer(
+    35,
+    update_positions_cache,
+    active=True,
+    immediate=True,
 )
 
 async def handle_submit():
