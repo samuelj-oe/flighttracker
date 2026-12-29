@@ -2,7 +2,6 @@ from dotenv import load_dotenv
 import os
 import requests
 import nicegui
-import asyncio
 import threading
 import time
 import positions_cache_store
